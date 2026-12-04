@@ -1,7 +1,8 @@
 # EARNest on Render — any chat can publish
 
-Production model: this git repo is the source of truth. Render auto-deploys
-every push to `main`. No chat owns the deployment — any chat with this
+Production model: this git repo is the source of truth. Push the tested changes to `main`, then verify that Render reports the new
+commit as Live. If no automatic deploy starts, use Manual Deploy → Deploy
+latest commit in the existing Render service. No chat owns the deployment — any chat with this
 workspace can ship.
 
 ## Publish (any chat)
@@ -35,9 +36,14 @@ workspace can ship.
   runtime via the Supabase mirror. Do not commit .env or token files.
 - Game generation uses GEN_PROVIDER=api with the LLM key from the mirrored
   config (the local QwenWork agent worker is not available on Render).
-- Instagram DM responder: the frozen page xuw6xcjq keeps the registered OAuth
-  callback + Outstand webhook. Render borrows its access tokens via the
-  capture proxy (config `qw_token_source`, `qw_self_base`) and polls
-  Outstand for inbound DMs; the sibling is sunk via its `api_base` config so
-  it never double-answers. Outstand/IG keys live in the mirrored config
-  (`outstand_api_key`, `ig_poll_token`, `ig_signing_secret`), never in git.
+- Instagram DM responder: Render polls Outstand every 45 seconds and uses
+  the app's configured AI provider if QwenWork cannot answer. Keep the existing
+  LLM_API_KEY and OUTSTAND_API_KEY in Render's protected runtime environment,
+  independently of the database mirror. Never commit their values.
+- The original xuw6xcjq backend keeps its registered OAuth callback and token
+  ownership. Its API route remains the Render /api/qwenwork-oauth/sink while
+  Render answers DMs, so there is only one active reply engine. Do not capture
+  its tokens or copy refresh tokens. Unanswered recent messages are retried;
+  newer outbound replies and founder takeover prevent duplicate replies.
+- A failed initial database read pauses remote snapshot writes. Investigate
+  the database connection before attempting to re-enable persistence.
