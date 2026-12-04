@@ -85,7 +85,7 @@ function thread(convId) {
 }
 function summary() {
   const s = q.get("SELECT COUNT(*) AS n, COALESCE(SUM(unread),0) AS unread, COALESCE(SUM(needs_human),0) AS needs_human, COALESCE(SUM(bot_paused),0) AS paused FROM social_conversations");
-  return { conversations: s.n, unread: s.unread, needs_human: s.needs_human, paused_threads: s.paused, bot_enabled: qw.enabled() };
+  return { conversations: s.n, unread: s.unread, needs_human: s.needs_human, paused_threads: s.paused, bot_enabled: qw.dmEnabled() };
 }
 
 /* ---- backfill / refresh from Outstand's Conversations API ---- */
@@ -142,7 +142,7 @@ const BRIDGE_SOURCE_DEFAULT = "https://xuw6xcjq.qwenwork.page";
 let bridgeTimer = null;
 let bridging = false;
 async function bridgeTick() {
-  if (bridging || !qw.enabled() || kvGet("ig_bridge_disabled") === "1") return;
+  if (bridging || !qw.dmEnabled() || kvGet("ig_bridge_disabled") === "1") return;
   bridging = true;
   try {
     const pt = webhookCfg().poll_token;
@@ -182,7 +182,7 @@ function startBridge() {
    backlog is backfilled but never auto-answered. */
 let pollTimer = null, polling = false;
 async function pollOutstand() {
-  if (polling || !qw.enabled() || kvGet("ig_poll_disabled") === "1") return;
+  if (polling || !qw.dmEnabled() || kvGet("ig_poll_disabled") === "1") return;
   const key = qw.outstandKey();
   if (!key) return;
   polling = true;
@@ -205,8 +205,11 @@ async function pollOutstand() {
       });
       const mr = await fetch(base + `/conversations/${encodeURIComponent(c.id)}/messages?limit=50`, { headers: H, signal: AbortSignal.timeout(20000) });
       const mj = await mr.json().catch(() => ({}));
-      for (const m of mj.data || []) {
+      const messages = mj.data || [];
+      let newest = null;
+      for (const m of messages) {
         const ts = Date.parse(m.createdAt || m.platformSentAt || "") || Date.now();
+        if (!newest || ts > newest.ts) newest = { message: m, ts };
         if (ts > maxTs) maxTs = ts;
         const out = m.direction === "outbound";
         const text = String(m.content || "").slice(0, 2000);
@@ -217,10 +220,17 @@ async function pollOutstand() {
         if (res.changes && !out) {
           q.run(`UPDATE social_conversations SET unread=unread+1, last_message_at=?,
                  needs_human=CASE WHEN bot_paused=1 THEN 1 ELSE needs_human END WHERE id=?`, new Date(ts).toISOString(), c.id);
-          if (!firstRun && ts > since) {
-            try { await qw.onIncoming({ source: "outstand", conversation_id: c.id, mid: m.id, text, ts }); } catch (_) {}
-          }
         }
+      }
+      /* Retry the newest unanswered inbound even when it was already imported
+         before an AI failure. A later outbound reply, the responder's durable
+         done list, and founder takeover all prevent duplicate replies. */
+      if (!firstRun && newest && newest.message.direction === "inbound"
+          && Date.now() - newest.ts < 24 * 60 * 60 * 1000 && newest.message.content) {
+        try {
+          await qw.onIncoming({ source: "outstand", conversation_id: c.id,
+            mid: newest.message.id, text: String(newest.message.content).slice(0, 2000), ts: newest.ts });
+        } catch (_) {}
       }
     }
     kvSet("ig_poll_since", String(maxTs));

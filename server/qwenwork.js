@@ -57,6 +57,10 @@ function apiBase() { return kvGet("qw_api_base") || API_BASE_DEFAULT; }
 function redirectUri() { return kvGet("qw_redirect_uri") || REDIRECT_URI_DEFAULT; }
 function clientId() { return kvGet("qw_client_id"); }
 function enabled() { return !!clientId() && !!(kvGet("qw_access_token") || kvGet("qw_refresh_token")); }
+function dmFallbackConfigured() {
+  try { return !!require("./config").get("llm_api_key"); } catch (_) { return false; }
+}
+function dmEnabled() { return enabled() || dmFallbackConfigured(); }
 
 /* Outstand key is read at runtime only — never logged, never returned. */
 function outstandKey() {
@@ -85,18 +89,38 @@ function storeTokens(j) {
 }
 
 let refreshing = null;
+/* Newer Earnest deployments can relay the callback owner's current access
+   token directly. Never copy its refresh token: the registered callback page
+   must remain the only owner of that refresh lineage. */
+async function borrowAccessToken(src) {
+  const pt = webhookCfg().poll_token;
+  if (!pt) return null;
+  try {
+    const r = await fetch(src.replace(/\/+$/, "") + "/api/qwenwork-oauth/export-tokens?token=" + encodeURIComponent(pt), {
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    if (!j.access_token || (j.client_id && j.client_id !== clientId())) return null;
+    const exp = Number(j.expires_at);
+    if (!Number.isFinite(exp) || exp <= Date.now() + 60000) return null;
+    kvSet("qw_access_token", j.access_token);
+    kvSet("qw_expires_at", String(exp));
+    kvSet("qw_auth_error", "");
+    return j.access_token;
+  } catch (_) { return null; }
+}
+
 async function getAccessToken(force) {
   const at = kvGet("qw_access_token"), rt = kvGet("qw_refresh_token");
   const exp = Number(kvGet("qw_expires_at") || 0);
   if (!force && at && exp > Date.now() + 60000) return at;
-  /* borrowed-token mode: the sibling page with the registered OAuth callback
-     owns the refresh lineage (and cannot be redeployed). Borrow its CURRENT
-     access token by briefly routing its OpenAPI traffic through our capture
-     proxy — it keeps refreshing on its own, so the two pages never rotate
-     each other out. */
+  /* The fixed callback owner keeps its refresh lineage. Read only the current
+     access token from its authenticated handoff (or an existing relay),
+     without changing another deployment's API routing. */
   const src = kvGet("qw_token_source");
   if (src) {
-    const t = await recapture(src);
+    const t = await borrowAccessToken(src);
     if (t) return t;
     /* source unreachable — fall through to the local refresh token */
   }
@@ -330,7 +354,7 @@ function rememberSession(convId, sid) {
   kvSet("qw_convs", JSON.stringify(Object.fromEntries(entries)));
 }
 
-async function answer(convId, customerText) {
+async function answerQwen(convId, customerText) {
   const convs = kvJSON("qw_convs", {});
   for (let attempt = 0; attempt < 2; attempt++) {
     let sid = null, tid = null;
@@ -379,6 +403,28 @@ async function answer(convId, customerText) {
   return null;
 }
 
+/* DMs can use the AI provider already configured for this app when QwenWork
+   cannot answer. Game generation continues to use QwenWork exclusively. */
+async function answer(convId, customerText) {
+  const expiredWithoutRenewal = Number(kvGet("qw_expires_at") || 0) <= Date.now()
+    && !kvGet("qw_refresh_token") && !kvGet("qw_token_source");
+  if (enabled() && !expiredWithoutRenewal) {
+    try {
+      const text = await answerQwen(convId, customerText);
+      if (text) { kvSet("dm_last_provider", "qwenwork"); return text; }
+    } catch (_) { /* try the existing app provider below */ }
+  }
+  if (!dmFallbackConfigured()) return null;
+  const reply = await require("./llm").chat([
+    { role: "system", content: PERSONA },
+    { role: "user", content: String(customerText).slice(0, 2000) },
+  ], { json: false, timeoutMs: 20000 });
+  const text = String(reply.content || "").trim().slice(0, 1000);
+  if (!text) return null;
+  kvSet("dm_last_provider", "configured_ai");
+  return text;
+}
+
 async function sendOutstand(convId, text) {
   const r = await fetch(`${outstandBase()}/conversations/${encodeURIComponent(convId)}/messages`, {
     method: "POST",
@@ -393,7 +439,7 @@ async function sendOutstand(convId, text) {
 const inflight = new Set();
 async function onIncoming(item) {
   try {
-    if (!enabled() || item.source !== "outstand" || !item.conversation_id || !item.text) return;
+    if (!dmEnabled() || item.source !== "outstand" || !item.conversation_id || !item.text) return;
     /* founder takeover: while a thread is paused the bot stays silent and the
        conversation is surfaced in the cockpit inbox as needing a human */
     try {
@@ -499,7 +545,9 @@ function status(res) {
     last_reply: kvJSON("qw_last_reply", null),
     last_error: kvJSON("qw_last_error", null),
     api_base: apiBase(),
-    cloud_responder: enabled(),
+    cloud_responder: dmEnabled(),
+    dm_fallback_configured: dmFallbackConfigured(),
+    dm_last_provider: kvGet("dm_last_provider") || null,
     borrowed_tokens: !!kvGet("qw_token_source"),
     last_capture: kvJSON("qw_last_capture", null),
     game_builder: require("./gamebuilder").status(),
@@ -604,4 +652,4 @@ async function boot() {
   await ensureWarm().catch(() => {});
 }
 
-module.exports = { handle, onIncoming, enabled, boot, getAccessToken, api, getMode, eventsText, answer, sendOutstand, outstandKey, outstandBase };
+module.exports = { handle, onIncoming, enabled, dmEnabled, boot, getAccessToken, api, getMode, eventsText, answer, sendOutstand, outstandKey, outstandBase };

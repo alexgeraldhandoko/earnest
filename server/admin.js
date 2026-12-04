@@ -104,7 +104,7 @@ function agents() {
   const list = [
     { id: "a-discover", name: "Discovery Pipeline", icon: "globe", role: "arXiv / HN / NASA → Discover findings", schedule: "Hourly", status: pipe.running ? "running" : pipe.paused ? "paused" : "idle", last: rel(pipe.last_run), next: pipe.next_run ? rel(pipe.next_run).replace(" ago", "") : "—", jobs: pipe.last_added, credits: 0, budget: 1, success: pipe.errors.length ? Math.max(0, 100 - pipe.errors.length * 5) : 100 },
     { id: "a-game", name: "Game Builder", icon: "bot", role: "Writes game specs on QwenWork credits", schedule: "Every 10m", status: gb.running ? "running" : gb.ready ? "idle" : "paused", last: gb.last_build ? rel(gb.last_build.at) : "—", next: "10m", jobs: used, credits: used, budget: aq.DAILY_CAP, success: gb.last_error ? 90 : 100 },
-    { id: "a-dm", name: "DM Responder", icon: "chat", role: "Answers Instagram DMs in the cloud · cockpit takeover", schedule: "Always on", status: qw.enabled() ? "running" : "paused", last: lastReply ? rel(lastReply.at) : "—", next: "live", jobs: qwConvs, credits: 0, budget: 1, success: kvGet("qw_last_error") ? 90 : 100 },
+    { id: "a-dm", name: "DM Responder", icon: "chat", role: "Answers Instagram DMs in the cloud · cockpit takeover", schedule: "Always on", status: qw.dmEnabled() ? "running" : "paused", last: lastReply ? rel(lastReply.at) : "—", next: "live", jobs: qwConvs, credits: 0, budget: 1, success: kvGet("qw_last_error") ? 90 : 100 },
     { id: "a-sourcer", name: "Study Sourcer", icon: "flask", role: "Scrape → verify → transform paid studies, gap-first", schedule: "QwenWork skill", status: "idle", last: "—", next: "on demand", jobs: 0, credits: 0, budget: 1, success: 100, external: true },
     { id: "a-deck", name: "Deck Writer", icon: "doc", role: "Refreshes investor deck from metrics snapshots", schedule: "QwenWork cron", status: "idle", last: "—", next: "—", jobs: 0, credits: 0, budget: 1, success: 100, external: true },
     { id: "a-growth", name: "Growth & CRM", icon: "mega", role: "Hashmeta content, visibility checks, lead nurture", schedule: "QwenWork cron", status: "idle", last: "—", next: "—", jobs: 0, credits: 0, budget: 1, success: 100, external: true },
@@ -429,6 +429,21 @@ async function handle(req, res, url, body, cookieUser) {
   const actor = admin.name || "Founder";
 
   try {
+    if (p === "/api/admin/dm-status" && req.method === "GET") {
+      const lastReply = kvGet("qw_last_reply") ? JSON.parse(kvGet("qw_last_reply")) : null;
+      const lastError = kvGet("qw_last_error") ? JSON.parse(kvGet("qw_last_error")) : null;
+      return json(res, 200, {
+        revision: "instagram-fallback-2026-12-04",
+        enabled: qw.dmEnabled(),
+        outstand_configured: !!qw.outstandKey(),
+        fallback_configured: !!config.get("llm_api_key"),
+        last_provider: kvGet("dm_last_provider") || null,
+        polling_disabled: kvGet("ig_poll_disabled") === "1",
+        polling_started: !!kvGet("ig_poll_since"),
+        last_reply: lastReply ? { at: lastReply.at, ms: lastReply.ms } : null,
+        last_error: lastError ? { at: lastError.at, error: lastError.error } : null,
+      });
+    }
     if (p === "/api/admin/bootstrap" && req.method === "GET") {
       inbox.syncIfStale();
       return json(res, 200, bootstrap(admin));
@@ -512,7 +527,7 @@ async function handle(req, res, url, body, cookieUser) {
       const id = String(B.id || "");
       const last = q.get("SELECT text FROM social_messages WHERE conversation_id=? AND direction='in' ORDER BY id DESC LIMIT 1", id);
       if (!last) return json(res, 400, { error: "No customer message to draft from." });
-      if (!qw.enabled()) return json(res, 409, { error: "QwenWork responder not authorized yet." });
+      if (!qw.dmEnabled()) return json(res, 409, { error: "Connect an AI provider to draft DM replies." });
       const draft = await qw.answer(id, last.text);
       if (!draft) return json(res, 502, { error: "The AI could not produce a draft. Try again." });
       return json(res, 200, { draft });

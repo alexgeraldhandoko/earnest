@@ -133,7 +133,7 @@ async function handle(req, res, url, raw) {
     const after = Number(url.searchParams.get("after") || 0);
     const events = queue.filter((q) => q.seq > after);
     let cloud = false;
-    try { cloud = require("./qwenwork").enabled(); } catch (_) {}
+    try { cloud = require("./qwenwork").dmEnabled(); } catch (_) {}
     return json(res, 200, { events, latest_seq: seq, cloud_responder: cloud });
   }
 
