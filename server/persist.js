@@ -32,6 +32,7 @@ const CHUNK_BYTES = 600 * 1024;
 const dirty = new Set();
 let timer = null;
 let flushing = false;
+let hydrated = false;
 
 function headers() {
   return { apikey: KEY, Authorization: `Bearer ${KEY}`, "Content-Type": "application/json" };
@@ -96,7 +97,7 @@ async function hydrate() {
 }
 
 function markDirty(sql) {
-  if (!ENABLED) return;
+  if (!ENABLED || !hydrated) return;
   const m = String(sql).match(/^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+["`]?(\w+)/i);
   if (!m) return;
   const table = m[1].toLowerCase();
@@ -141,7 +142,7 @@ async function flushTable(table) {
 }
 
 async function flush() {
-  if (!ENABLED || flushing || !dirty.size) return;
+  if (!ENABLED || !hydrated || flushing || !dirty.size) return;
   flushing = true;
   const tables = [...dirty];
   dirty.clear();
@@ -153,12 +154,18 @@ async function flush() {
   } finally { flushing = false; }
 }
 
-function init() {
+async function init() {
   if (!ENABLED) { console.log("persist: Supabase not configured — local SQLite only"); return Promise.resolve({ enabled: false }); }
+  const result = await hydrate();
+  if (result.error) {
+    console.error("persist: remote writes paused because startup hydration failed");
+    return result;
+  }
+  hydrated = true;
   onChange(markDirty);
   process.on("SIGTERM", () => { flush().finally(() => process.exit(0)); });
   process.on("beforeExit", () => { if (dirty.size) flush().catch(() => {}); });
-  return hydrate();
+  return result;
 }
 
 module.exports = { init, flush, markDirty, ENABLED };

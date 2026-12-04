@@ -22,4 +22,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Check responder, renewal, retries, and duplicate protection
-        run: node --test tests/instagram-responder.test.cjs tests/qwenwork-auth.test.cjs
+        run: node --test tests/instagram-responder.test.cjs tests/qwenwork-auth.test.cjs tests/persist-startup.test.cjs
