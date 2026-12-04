@@ -1,0 +1,25 @@
+name: Instagram responder checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'tests/**'
+      - '.github/workflows/instagram-responder.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  responder:
+    name: Instagram responder regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check responder, renewal, retries, and duplicate protection
+        run: node --test tests/instagram-responder.test.cjs tests/qwenwork-auth.test.cjs
