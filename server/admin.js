@@ -277,7 +277,9 @@ function connections() {
     { name: "Email · Resend/SMTP", status: cs.email_configured ? "connected" : "demo", detail: cs.email_configured ? "Delivery configured" : "Dev outbox only" },
     { name: "Payment processor", status: "simulated", detail: "Simulated settlement · wire Stripe/Adyen in payments.js" },
     { name: "QwenWork OpenAPI", status: qw.enabled() ? "connected" : "demo", detail: qw.enabled() ? "Cloud responder + game builder on founder credits" : "Awaiting token handoff" },
-    { name: "Outstand (Instagram)", status: qw.outstandKey() ? "connected" : "demo", detail: qw.outstandKey() ? "@earnestapp.official · webhook bridge" : "API key missing" },
+    require("./meta").direct()
+      ? { name: "Meta (Instagram)", status: require("./meta").accountId() && require("./meta").token() ? "connected" : "demo", detail: "@earnestapp.official · direct webhook and Send API" }
+      : { name: "Outstand (Instagram)", status: qw.outstandKey() ? "connected" : "demo", detail: qw.outstandKey() ? "@earnestapp.official · webhook bridge" : "API key missing" },
     { name: "Page database", status: persist.ENABLED ? "connected" : "demo", detail: persist.ENABLED ? "Supabase mirror · survives redeploys" : "Local SQLite only" },
     { name: "Hashmeta (CMS · SEO · CRM)", status: kvGet("hashmeta_snapshot") ? "connected" : "demo", detail: kvGet("hashmeta_snapshot") ? "earnest.geo.hashmeta.tech · synced " + rel(kvGet("hashmeta_synced_at")) : "Awaiting first agent sync" },
   ];

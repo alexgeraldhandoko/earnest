@@ -69,6 +69,7 @@ function dmEnabled() { return directMeta() ? enabled() : enabled() || dmFallback
 
 /* Outstand key is read at runtime only — never logged, never returned. */
 function outstandKey() {
+  if (directMeta()) return "";
   if (process.env.OUTSTAND_API_KEY) return process.env.OUTSTAND_API_KEY;
   try {
     for (const line of fs.readFileSync(path.join(__dirname, "instagram.env"), "utf8").split("\n")) {
