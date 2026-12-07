@@ -40,6 +40,7 @@ function webhookCfg() {
 const OAUTH_BASE_DEFAULT = "https://qwenwork.ai";
 const API_BASE_DEFAULT = "https://api.qwenwork.ai/v1";
 const REDIRECT_URI_DEFAULT = "https://xuw6xcjq.qwenwork.page/api/qwenwork-oauth-callback";
+const EXISTING_PUBLIC_CLIENT_ID = "Alexander-Gerald";
 const SCOPES = "openid offline_access user.profile.read";
 const POLL_MS = Number(process.env.QW_POLL_MS || 600);
 const TURN_DEADLINE_MS = Number(process.env.QW_TURN_DEADLINE_MS || 90000);
@@ -56,7 +57,7 @@ function directMeta() { return require("./meta").direct(); }
 function oauthBase() { return directMeta() ? OAUTH_BASE_DEFAULT : kvGet("qw_oauth_base") || OAUTH_BASE_DEFAULT; }
 function apiBase() { return directMeta() ? API_BASE_DEFAULT : kvGet("qw_api_base") || API_BASE_DEFAULT; }
 function redirectUri() { return directMeta() ? process.env.QW_REDIRECT_URI || "" : process.env.QW_REDIRECT_URI || kvGet("qw_redirect_uri") || REDIRECT_URI_DEFAULT; }
-function clientId() { return directMeta() ? process.env.QW_CLIENT_ID || "" : process.env.QW_CLIENT_ID || kvGet("qw_client_id"); }
+function clientId() { return directMeta() ? process.env.QW_CLIENT_ID || EXISTING_PUBLIC_CLIENT_ID : process.env.QW_CLIENT_ID || kvGet("qw_client_id") || EXISTING_PUBLIC_CLIENT_ID; }
 function enabled() {
   if (directMeta()) return !!clientId() && kvGet("qw_direct_authorized") === "1" && !!kvGet("qw_refresh_token");
   return !!clientId() && !!(kvGet("qw_access_token") || kvGet("qw_refresh_token"));
@@ -500,6 +501,81 @@ function oauthStart(req, res) {
   res.end();
 }
 
+/* One-time authorization for the existing public client. QwenWork has only
+   registered the old callback URL. Fragment mode keeps the code in the
+   browser: URL fragments are never included in HTTP requests to that page.
+   The owner pastes the resulting URL into Render, which exchanges the code
+   itself and owns the refresh token from then on. */
+function fragmentStart(req, res) {
+  if (clientId() !== EXISTING_PUBLIC_CLIENT_ID) {
+    return html(res, 409, "<h2>QwenWork client not configured.</h2><p>Set QW_CLIENT_ID to Alexander-Gerald on Render first.</p>");
+  }
+  const verifier = b64url(crypto.randomBytes(48));
+  const challenge = b64url(crypto.createHash("sha256").update(verifier).digest());
+  const state = b64url(crypto.randomBytes(24));
+  kvSet("qw_fragment_pkce", JSON.stringify({ state, verifier, created: Date.now() }));
+  const u = new URL(OAUTH_BASE_DEFAULT + "/oauth2/auth");
+  u.searchParams.set("client_id", clientId());
+  u.searchParams.set("response_type", "code");
+  u.searchParams.set("response_mode", "fragment");
+  u.searchParams.set("redirect_uri", REDIRECT_URI_DEFAULT);
+  u.searchParams.set("scope", SCOPES);
+  u.searchParams.set("state", state);
+  u.searchParams.set("code_challenge", challenge);
+  u.searchParams.set("code_challenge_method", "S256");
+  res.writeHead(302, { Location: u.toString(), "Cache-Control": "no-store" });
+  res.end();
+}
+
+function fragmentForm(res, error = "") {
+  return html(res, error ? 400 : 200, `<h2>Finish QwenWork connection</h2>${error ? `<p>${esc(error)}</p>` : ""}<p>After approving the login, copy the entire URL from your browser's address bar. Paste it here, not into chat. The old page will say “Missing code or state”; that is expected.</p><form method="post" action="/api/qwenwork-oauth/fragment-finish"><label>Final browser URL<br><input name="callback_url" type="text" required autocomplete="off" style="width:100%;padding:10px;margin:10px 0"></label><button type="submit">Connect Render to QwenWork</button></form>`);
+}
+
+async function fragmentFinish(req, res, raw) {
+  if (req.method === "GET") return fragmentForm(res);
+  if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+  const input = new URLSearchParams(raw.toString("utf8")).get("callback_url") || "";
+  let callback;
+  try { callback = new URL(input.trim()); } catch (_) { return fragmentForm(res, "Paste the complete URL from your browser's address bar."); }
+  const registered = new URL(REDIRECT_URI_DEFAULT);
+  if (callback.origin !== registered.origin || callback.pathname !== registered.pathname) {
+    return fragmentForm(res, "The URL must be the registered QwenWork callback URL.");
+  }
+  const params = new URLSearchParams(callback.hash.replace(/^#/, ""));
+  const code = params.get("code"), state = params.get("state");
+  if (params.get("error")) return fragmentForm(res, "QwenWork did not approve the login: " + params.get("error"));
+  if (!code || !state) return fragmentForm(res, "The URL has no authorization code in its fragment. Start the login again.");
+  const pkce = kvJSON("qw_fragment_pkce", null);
+  if (!pkce || pkce.state !== state || Date.now() - pkce.created > 600000) {
+    return fragmentForm(res, "The login expired or does not match this Render request. Start again.");
+  }
+  kvSet("qw_fragment_pkce", "");
+  try {
+    const body = new URLSearchParams({
+      grant_type: "authorization_code", client_id: clientId(), code,
+      redirect_uri: REDIRECT_URI_DEFAULT, code_verifier: pkce.verifier,
+    });
+    const r = await fetch(OAUTH_BASE_DEFAULT + "/auth/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body,
+      signal: AbortSignal.timeout(15000),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.access_token || !j.refresh_token) {
+      return fragmentForm(res, "QwenWork rejected the code or did not issue a renewable token. Start again.");
+    }
+    storeTokens(j);
+    kvSet("qw_direct_authorized", "1");
+    kvSet("qw_token_source", "");
+    kvSet("qw_auth_error", "");
+    boot().catch(() => {});
+    return html(res, 200, "<h2>QwenWork connected to Render.</h2><p>Render now holds its own renewable QwenWork token. You can close this tab.</p>");
+  } catch (_) {
+    return fragmentForm(res, "QwenWork token exchange did not complete. Start again.");
+  }
+}
+
 async function oauthCallback(req, res, url) {
   if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
   const err = url.searchParams.get("error");
@@ -565,6 +641,8 @@ function status(res) {
 
 async function handle(req, res, url, raw) {
   const p = url.pathname;
+  if (p === "/api/qwenwork-oauth/fragment-start" && req.method === "GET") return fragmentStart(req, res);
+  if (p === "/api/qwenwork-oauth/fragment-finish") return fragmentFinish(req, res, raw);
   if (p === "/api/qwenwork-oauth-callback" || p === "/api/qwenwork-oauth-callback/") return oauthCallback(req, res, url);
   if (p === "/api/qwenwork-oauth/start" && req.method === "GET") return oauthStart(req, res);
   if (directMeta() && (p.includes("/capture") || p.includes("/sink") || p.includes("/export-tokens") || p.includes("/import-tokens"))) {

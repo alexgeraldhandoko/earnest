@@ -104,3 +104,42 @@ test("direct mode rejects the old page's token and uses only Render's own QwenWo
   assert.equal(f.calls[0].options.body.get("client_id"), "render-client");
   assert.equal(f.qw.dmEnabled(), true);
 });
+
+test("fragment login keeps the code out of the old page's HTTP callback", async () => {
+  const f = fixture({ direct: true, env: { QW_CLIENT_ID: "Alexander-Gerald" } });
+  let status, headers;
+  await f.qw.handle({ method: "GET" }, { writeHead: (code, h) => { status = code; headers = h; }, end() {} }, new URL("https://earnest-g2kz.onrender.com/api/qwenwork-oauth/fragment-start"));
+  assert.equal(status, 302);
+  const location = new URL(headers.Location);
+  assert.equal(location.searchParams.get("response_mode"), "fragment");
+  assert.equal(location.searchParams.get("redirect_uri"), "https://xuw6xcjq.qwenwork.page/api/qwenwork-oauth-callback");
+  assert.equal(location.searchParams.get("client_id"), "Alexander-Gerald");
+  assert.equal(location.searchParams.get("code_challenge_method"), "S256");
+  assert.equal(JSON.parse(f.data.get("qw_fragment_pkce")).state, location.searchParams.get("state"));
+});
+
+test("Render exchanges a pasted fragment and stores its own renewable token", async () => {
+  const f = fixture({
+    direct: true, env: { QW_CLIENT_ID: "Alexander-Gerald" },
+    values: { qw_token_source: "https://old-page.example" },
+    respond: (url) => url.endsWith("/auth/oauth/token")
+      ? { status: 200, body: { access_token: "own-access", refresh_token: "own-refresh", expires_in: 3600 } }
+      : { status: 401, body: {} },
+  });
+  let location;
+  await f.qw.handle({ method: "GET" }, { writeHead: (_code, h) => { location = new URL(h.Location); }, end() {} }, new URL("https://earnest-g2kz.onrender.com/api/qwenwork-oauth/fragment-start"));
+  const state = location.searchParams.get("state");
+  const callback = `https://xuw6xcjq.qwenwork.page/api/qwenwork-oauth-callback#code=one-time-code&state=${state}`;
+  const body = Buffer.from(new URLSearchParams({ callback_url: callback }).toString());
+  let status, page;
+  await f.qw.handle({ method: "POST" }, { writeHead: (code) => { status = code; }, end: (text) => { page = text; } }, new URL("https://earnest-g2kz.onrender.com/api/qwenwork-oauth/fragment-finish"), body);
+  assert.equal(status, 200);
+  assert.match(page, /QwenWork connected to Render/);
+  assert.equal(f.calls[0].url, "https://qwenwork.ai/auth/oauth/token");
+  assert.equal(f.calls[0].options.body.get("redirect_uri"), "https://xuw6xcjq.qwenwork.page/api/qwenwork-oauth-callback");
+  assert.equal(f.calls[0].options.body.get("code"), "one-time-code");
+  assert.equal(f.data.get("qw_access_token"), "own-access");
+  assert.equal(f.data.get("qw_refresh_token"), "own-refresh");
+  assert.equal(f.data.get("qw_direct_authorized"), "1");
+  assert.equal(f.data.has("qw_token_source"), false);
+});
