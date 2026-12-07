@@ -21,7 +21,7 @@ Render already has `SUPABASE_URL` and `SUPABASE_ANON_KEY`. Its database stores r
 3. Copy the **entire address-bar URL** into the form at `https://earnest-g2kz.onrender.com/api/qwenwork-oauth/fragment-finish`. Do not paste it into chat. Render exchanges the code directly with QwenWork and stores its own refresh token. The old page supplies no token and is not used after this one-time login.
 4. Confirm Render's QwenWork status shows authorization. Set the Meta variables above and `IG_PROVIDER=meta`. Then change Meta's Instagram `messages` webhook callback to `https://earnest-g2kz.onrender.com/api/ig-webhook` with the same verify token.
 
-This browser-fragment path has passed QwenWork's pre-login validation and local token-exchange tests. A real personal-account login and AI session call must still be checked before switching customer DMs. The existing `QW_REDIRECT_URI` Render setting is only for a separately registered client and is not used by the fragment path.
+The personal-account login completed on December 7, 2026. Render exchanged the authorization code for its own access and refresh tokens and showed “QwenWork connected to Render.” An AI session call still needs a live test before switching customer DMs. The existing `QW_REDIRECT_URI` Render setting is only for a separately registered client and is not used by the fragment path.
 
 The current Render Free plan sleeps after 15 minutes without incoming requests. A paid always-on web service plan is required for continuous response. The lowest plan shown in the current Render dashboard is `$7/month` for `0.5 CPU` and `512 MB RAM`.
 
