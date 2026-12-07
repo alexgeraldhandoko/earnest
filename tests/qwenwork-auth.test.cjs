@@ -121,7 +121,7 @@ test("fragment login keeps the code out of the old page's HTTP callback", async 
 test("Render exchanges a pasted fragment and stores its own renewable token", async () => {
   const f = fixture({
     direct: true, env: { QW_CLIENT_ID: "Alexander-Gerald" },
-    values: { qw_token_source: "https://old-page.example" },
+    values: { qw_token_source: "https://old-page.example", qw_warm: '{"session_id":"old"}', qw_convs: '{"one":{"session_id":"old"}}' },
     respond: (url) => url.endsWith("/auth/oauth/token")
       ? { status: 200, body: { access_token: "own-access", refresh_token: "own-refresh", expires_in: 3600 } }
       : { status: 401, body: {} },
@@ -138,8 +138,11 @@ test("Render exchanges a pasted fragment and stores its own renewable token", as
   assert.equal(f.calls[0].url, "https://qwenwork.ai/auth/oauth/token");
   assert.equal(f.calls[0].options.body.get("redirect_uri"), "https://xuw6xcjq.qwenwork.page/api/qwenwork-oauth-callback");
   assert.equal(f.calls[0].options.body.get("code"), "one-time-code");
+  assert.equal(f.calls.length, 1, "connecting must not create a billable AI session");
   assert.equal(f.data.get("qw_access_token"), "own-access");
   assert.equal(f.data.get("qw_refresh_token"), "own-refresh");
   assert.equal(f.data.get("qw_direct_authorized"), "1");
   assert.equal(f.data.has("qw_token_source"), false);
+  assert.equal(f.data.has("qw_warm"), false);
+  assert.equal(f.data.has("qw_convs"), false);
 });

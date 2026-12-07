@@ -568,8 +568,10 @@ async function fragmentFinish(req, res, raw) {
     storeTokens(j);
     kvSet("qw_direct_authorized", "1");
     kvSet("qw_token_source", "");
+    kvSet("qw_warm", "");
+    kvSet("qw_convs", "");
+    kvSet("qw_mode", "");
     kvSet("qw_auth_error", "");
-    boot().catch(() => {});
     return html(res, 200, "<h2>QwenWork connected to Render.</h2><p>Render now holds its own renewable QwenWork token. You can close this tab.</p>");
   } catch (_) {
     return fragmentForm(res, "QwenWork token exchange did not complete. Start again.");
@@ -739,7 +741,7 @@ async function boot() {
   if (!enabled() && (directMeta() || !kvGet("qw_token_source"))) return;
   console.log("qwenwork: cloud responder active");
   await getMode().catch(() => {});
-  await ensureWarm().catch(() => {});
+  if (!directMeta()) await ensureWarm().catch(() => {});
 }
 
 module.exports = { handle, onIncoming, enabled, dmEnabled, boot, getAccessToken, api, getMode, eventsText, answer, sendOutstand, outstandKey, outstandBase };
