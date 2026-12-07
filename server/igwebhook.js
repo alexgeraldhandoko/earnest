@@ -25,7 +25,7 @@ function cfg() {
     ...file,
     poll_token: file.poll_token || kv("ig_poll_token"),
     outstand_signing_secret: file.outstand_signing_secret || kv("ig_signing_secret"),
-    verify_token: file.verify_token || kv("ig_verify_token"),
+    verify_token: process.env.IG_VERIFY_TOKEN || file.verify_token || kv("ig_verify_token"),
   };
 }
 function appSecret() {
@@ -82,13 +82,15 @@ function ingest(body) {
       rawEvents.push({ at: new Date().toISOString(), event: m });
       if (rawEvents.length > RAW_CAP) rawEvents.shift();
       const msg = m.message;
-      if (!msg || msg.is_echo || !msg.text) continue;   // skip our own sends / non-text
+      if (!msg || msg.is_echo || !msg.text || !msg.mid || !m.sender?.id) continue;   // skip our own sends / non-text
       if (queue.some((q) => q.mid === msg.mid)) continue;
       const item = {
         seq: ++seq,
         mid: msg.mid,
         sender_id: m.sender && m.sender.id,
         recipient_id: m.recipient && m.recipient.id,
+        conversation_id: String(m.sender.id),
+        source: "meta",
         text: String(msg.text).slice(0, 2000),
         ts: m.timestamp || Date.now(),
       };
@@ -98,7 +100,7 @@ function ingest(body) {
   }
   if (queue.length > QUEUE_CAP) queue = queue.slice(queue.length - QUEUE_CAP);
   if (added.length) saveQueue();
-  return added.length;
+  return added;
 }
 
 async function handle(req, res, url, raw) {
@@ -122,8 +124,16 @@ async function handle(req, res, url, raw) {
     }
     let body;
     try { body = JSON.parse(raw.toString("utf8")); } catch (_) { return json(res, 400, { error: "bad json" }); }
-    const n = ingest(body);
-    return json(res, 200, { received: n });
+    const added = ingest(body);
+    if (require("./meta").direct()) {
+      for (const item of added) {
+        try {
+          const fresh = require("./inbox").recordIn(item);
+          if (fresh) require("./qwenwork").onIncoming(item).catch(() => {});
+        } catch (e) { console.error("meta webhook ingest:", e.message); }
+      }
+    }
+    return json(res, 200, { received: added.length });
   }
 
   const token = url.searchParams.get("token");
@@ -162,6 +172,7 @@ function validOutstandSignature(raw, header) {
 }
 
 async function handleOutstand(req, res, url, raw) {
+  if (require("./meta").direct()) return json(res, 404, { error: "not found" });
   if (req.method === "GET") {
     // OAuth redirect landing page after the founder approves the connection.
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });

@@ -58,8 +58,10 @@ const recommend = require("./recommend");
     if (r && r.ready) require("./videohost").prewarm(24).then((p) => console.log("videohost prewarm:", JSON.stringify(p))).catch(() => {});
   });
   require("./qwenwork").boot().catch((e) => console.error("qwenwork boot:", e.message));
+  require("./meta").start();
   require("./inbox").startBridge();
   require("./inbox").startPoller();
+  require("./inbox").startMetaRetry();
   require("./gamebuilder").start();
 })().catch((e) => console.error("boot failed (server stays up):", e));
 

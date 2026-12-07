@@ -52,15 +52,19 @@ function kvSet(k, v) {
 }
 function kvJSON(k, fallback) { try { const v = kvGet(k); return v ? JSON.parse(v) : fallback; } catch (_) { return fallback; } }
 
-function oauthBase() { return kvGet("qw_oauth_base") || OAUTH_BASE_DEFAULT; }
-function apiBase() { return kvGet("qw_api_base") || API_BASE_DEFAULT; }
-function redirectUri() { return kvGet("qw_redirect_uri") || REDIRECT_URI_DEFAULT; }
-function clientId() { return kvGet("qw_client_id"); }
-function enabled() { return !!clientId() && !!(kvGet("qw_access_token") || kvGet("qw_refresh_token")); }
+function directMeta() { return require("./meta").direct(); }
+function oauthBase() { return directMeta() ? OAUTH_BASE_DEFAULT : kvGet("qw_oauth_base") || OAUTH_BASE_DEFAULT; }
+function apiBase() { return directMeta() ? API_BASE_DEFAULT : kvGet("qw_api_base") || API_BASE_DEFAULT; }
+function redirectUri() { return directMeta() ? process.env.QW_REDIRECT_URI || "" : process.env.QW_REDIRECT_URI || kvGet("qw_redirect_uri") || REDIRECT_URI_DEFAULT; }
+function clientId() { return directMeta() ? process.env.QW_CLIENT_ID || "" : process.env.QW_CLIENT_ID || kvGet("qw_client_id"); }
+function enabled() {
+  if (directMeta()) return !!clientId() && kvGet("qw_direct_authorized") === "1" && !!kvGet("qw_refresh_token");
+  return !!clientId() && !!(kvGet("qw_access_token") || kvGet("qw_refresh_token"));
+}
 function dmFallbackConfigured() {
   try { return !!require("./config").get("llm_api_key"); } catch (_) { return false; }
 }
-function dmEnabled() { return enabled() || dmFallbackConfigured(); }
+function dmEnabled() { return directMeta() ? enabled() : enabled() || dmFallbackConfigured(); }
 
 /* Outstand key is read at runtime only — never logged, never returned. */
 function outstandKey() {
@@ -112,13 +116,14 @@ async function borrowAccessToken(src) {
 }
 
 async function getAccessToken(force) {
+  if (directMeta() && kvGet("qw_direct_authorized") !== "1") return null;
   const at = kvGet("qw_access_token"), rt = kvGet("qw_refresh_token");
   const exp = Number(kvGet("qw_expires_at") || 0);
   if (!force && at && exp > Date.now() + 60000) return at;
   /* The fixed callback owner keeps its refresh lineage. Read only the current
      access token from its authenticated handoff (or an existing relay),
      without changing another deployment's API routing. */
-  const src = kvGet("qw_token_source");
+  const src = directMeta() ? "" : kvGet("qw_token_source");
   if (src) {
     const t = await borrowAccessToken(src);
     if (t) return t;
@@ -414,7 +419,7 @@ async function answer(convId, customerText) {
       if (text) { kvSet("dm_last_provider", "qwenwork"); return text; }
     } catch (_) { /* try the existing app provider below */ }
   }
-  if (!dmFallbackConfigured()) return null;
+  if (directMeta() || !dmFallbackConfigured()) return null;
   const reply = await require("./llm").chat([
     { role: "system", content: PERSONA },
     { role: "user", content: String(customerText).slice(0, 2000) },
@@ -439,7 +444,8 @@ async function sendOutstand(convId, text) {
 const inflight = new Set();
 async function onIncoming(item) {
   try {
-    if (!dmEnabled() || item.source !== "outstand" || !item.conversation_id || !item.text) return;
+    if (!dmEnabled() || !item.conversation_id || !item.text) return;
+    if (directMeta() ? item.source !== "meta" : item.source !== "outstand") return;
     /* founder takeover: while a thread is paused the bot stays silent and the
        conversation is surfaced in the cockpit inbox as needing a human */
     try {
@@ -455,7 +461,9 @@ async function onIncoming(item) {
       kvSet("qw_last_error", JSON.stringify({ at: new Date().toISOString(), mid: item.mid, error: "no answer from session" }));
       return;
     }
-    const sent = await sendOutstand(item.conversation_id, text);
+    const sent = directMeta()
+      ? await require("./meta").send(item.sender_id, text)
+      : await sendOutstand(item.conversation_id, text);
     if (sent.ok) {
       done.push(item.mid);
       while (done.length > 200) done.shift();
@@ -464,7 +472,7 @@ async function onIncoming(item) {
       kvSet("qw_last_error", "");
       try { require("./inbox").recordOut(item.conversation_id, text, "ai", sent.id); } catch (_) {}
     } else {
-      kvSet("qw_last_error", JSON.stringify({ at: new Date().toISOString(), mid: item.mid, error: "outstand send HTTP " + sent.status }));
+      kvSet("qw_last_error", JSON.stringify({ at: new Date().toISOString(), mid: item.mid, error: "DM send HTTP " + sent.status + (sent.error ? ": " + sent.error : "") }));
     }
   } catch (e) {
     kvSet("qw_last_error", JSON.stringify({ at: new Date().toISOString(), error: String(e.message || e) }));
@@ -473,7 +481,7 @@ async function onIncoming(item) {
 
 /* ---- HTTP routes ---- */
 function oauthStart(req, res) {
-  if (!clientId()) {
+  if (!clientId() || !redirectUri()) {
     return html(res, 200, "<h2>Almost there.</h2><p>The QwenWork OpenAPI client is not configured yet. Once the client_id is set, open this page again to log in.</p>");
   }
   const verifier = b64url(crypto.randomBytes(48));
@@ -523,6 +531,7 @@ async function oauthCallback(req, res, url) {
       return html(res, 502, `<h2>Token exchange failed.</h2><p>${esc(j.error || "HTTP " + r.status)} ${esc(j.error_description || "")}</p><p>Open <a href="/api/qwenwork-oauth/start">/api/qwenwork-oauth/start</a> to retry with a fresh code.</p>`);
     }
     storeTokens(j);
+    if (directMeta()) kvSet("qw_direct_authorized", "1");
     kvSet("qw_auth_error", "");
     boot().catch(() => {});
     return html(res, 200, "<h2>QwenWork connected.</h2><p>The Earnest AI responder now runs in the cloud on your QwenWork credits. You can close this tab.</p>");
@@ -546,9 +555,9 @@ function status(res) {
     last_error: kvJSON("qw_last_error", null),
     api_base: apiBase(),
     cloud_responder: dmEnabled(),
-    dm_fallback_configured: dmFallbackConfigured(),
+    dm_fallback_configured: directMeta() ? false : dmFallbackConfigured(),
     dm_last_provider: kvGet("dm_last_provider") || null,
-    borrowed_tokens: !!kvGet("qw_token_source"),
+    borrowed_tokens: directMeta() ? false : !!kvGet("qw_token_source"),
     last_capture: kvJSON("qw_last_capture", null),
     game_builder: require("./gamebuilder").status(),
   });
@@ -558,6 +567,9 @@ async function handle(req, res, url, raw) {
   const p = url.pathname;
   if (p === "/api/qwenwork-oauth-callback" || p === "/api/qwenwork-oauth-callback/") return oauthCallback(req, res, url);
   if (p === "/api/qwenwork-oauth/start" && req.method === "GET") return oauthStart(req, res);
+  if (directMeta() && (p.includes("/capture") || p.includes("/sink") || p.includes("/export-tokens") || p.includes("/import-tokens"))) {
+    return json(res, 404, { error: "not found" });
+  }
   /* sink: a permanent 401 dead-end for the frozen sibling's OpenAPI base.
      401 (not 404!) so the sibling's api() never base-fallbacks into a working
      route; its refresh path keeps running, so it stays the token lineage
@@ -646,7 +658,7 @@ async function handle(req, res, url, raw) {
 }
 
 async function boot() {
-  if (!enabled() && !kvGet("qw_token_source")) return;
+  if (!enabled() && (directMeta() || !kvGet("qw_token_source"))) return;
   console.log("qwenwork: cloud responder active");
   await getMode().catch(() => {});
   await ensureWarm().catch(() => {});

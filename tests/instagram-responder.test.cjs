@@ -23,6 +23,7 @@ function responder({ values = {}, respond, paused = false, generate } = {}) {
     },
     require: name => name === "./db" ? { q }
       : name === "./config" ? { get: key => data.get(key) || "" }
+      : name === "./meta" ? { direct: () => false }
       : name === "./inbox" ? { isPaused: () => paused, flagHuman() {}, recordOut: (...args) => sent.push(args) }
       : name === "./llm" ? { chat: async (...args) => { generated.push(args); return generate ? generate(...args) : { content: "Hello! How can I help?" }; } }
       : name === "node:fs" ? { readFileSync: () => JSON.stringify({ poll_token: "test-poll-token" }) }

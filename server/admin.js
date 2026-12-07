@@ -435,8 +435,9 @@ async function handle(req, res, url, body, cookieUser) {
       return json(res, 200, {
         revision: "instagram-fallback-2026-12-04",
         enabled: qw.dmEnabled(),
-        outstand_configured: !!qw.outstandKey(),
-        fallback_configured: !!config.get("llm_api_key"),
+        outstand_configured: require("./meta").direct() ? false : !!qw.outstandKey(),
+        meta_configured: require("./meta").direct() && !!require("./meta").accountId() && !!require("./meta").token(),
+        fallback_configured: require("./meta").direct() ? false : !!config.get("llm_api_key"),
         last_provider: kvGet("dm_last_provider") || null,
         polling_disabled: kvGet("ig_poll_disabled") === "1",
         polling_started: !!kvGet("ig_poll_since"),
@@ -511,8 +512,10 @@ async function handle(req, res, url, body, cookieUser) {
     if (p === "/api/admin/inbox-reply" && req.method === "POST") {
       const id = String(B.id || ""), text = String(B.text || "").trim();
       if (!id || !text) return json(res, 400, { error: "Conversation and text required." });
-      const sent = await qw.sendOutstand(id, text.slice(0, 1000));
-      if (!sent.ok) return json(res, 502, { error: "Outstand send failed (HTTP " + sent.status + "). The customer must have messaged within 24h." });
+      const sent = require("./meta").direct()
+        ? await require("./meta").send(id, text.slice(0, 1000))
+        : await qw.sendOutstand(id, text.slice(0, 1000));
+      if (!sent.ok) return json(res, 502, { error: "DM send failed (HTTP " + sent.status + "). " + (sent.error || "The customer must have messaged within 24h.") });
       inbox.recordOut(id, text, "admin", sent.id);
       inbox.setPaused(id, 1); /* founder replied → bot stays silent until resumed */
       audit(actor, "replied to DM", id);
@@ -533,7 +536,9 @@ async function handle(req, res, url, body, cookieUser) {
       return json(res, 200, { draft });
     }
     if (p === "/api/admin/inbox-sync" && req.method === "POST") {
-      const r = await inbox.syncFromOutstand();
+      const r = require("./meta").direct()
+        ? { ok: false, error: "Direct Meta inbox receives new messages through its webhook." }
+        : await inbox.syncFromOutstand();
       return json(res, r.ok ? 200 : 502, r);
     }
     return json(res, 404, { error: "not found" });

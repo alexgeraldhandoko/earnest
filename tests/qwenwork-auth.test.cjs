@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-function fixture({ values = {}, respond } = {}) {
+function fixture({ values = {}, respond, direct = false, env = {} } = {}) {
   const data = new Map(Object.entries({ qw_client_id: "Alexander-Gerald", ...values }));
   const calls = [];
   const q = {
@@ -14,7 +14,7 @@ function fixture({ values = {}, respond } = {}) {
   };
   const mod = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../server/qwenwork.js"), "utf8"), {
-    module: mod, __dirname: path.join(__dirname, "../server"), process: { env: {} },
+    module: mod, __dirname: path.join(__dirname, "../server"), process: { env },
     URL, URLSearchParams, AbortSignal, AbortController, Buffer, setTimeout, clearTimeout,
     fetch: async (url, options = {}) => {
       calls.push({ url, options });
@@ -23,6 +23,7 @@ function fixture({ values = {}, respond } = {}) {
     },
     require: name => name === "./db" ? { q }
       : name === "./config" ? {}
+      : name === "./meta" ? { direct: () => direct }
       : name === "node:fs" ? { readFileSync: () => JSON.stringify({ poll_token: "test-handoff-secret" }) }
       : require(name),
   });
@@ -84,4 +85,22 @@ test("an unavailable handoff never reroutes a sibling or sends a synthetic messa
   assert.equal(await f.qw.getAccessToken(false), null);
   assert.equal(f.calls.length, 1);
   assert.match(f.calls[0].url, /\/export-tokens\?/);
+});
+
+test("direct mode rejects the old page's token and uses only Render's own QwenWork login", async () => {
+  const f = fixture({
+    direct: true,
+    env: { QW_CLIENT_ID: "render-client", QW_REDIRECT_URI: "https://earnest-g2kz.onrender.com/api/qwenwork-oauth-callback" },
+    values: { qw_token_source: "https://old-page.example", qw_access_token: "borrowed", qw_refresh_token: "borrowed-refresh", qw_expires_at: "1" },
+    respond: () => ({ status: 200, body: { access_token: "own-token", refresh_token: "own-refresh", expires_in: 3600 } }),
+  });
+  assert.equal(await f.qw.getAccessToken(false), null);
+  assert.equal(f.qw.dmEnabled(), false);
+  assert.equal(f.calls.length, 0);
+  f.data.set("qw_direct_authorized", "1");
+  assert.equal(await f.qw.getAccessToken(false), "own-token");
+  assert.equal(f.calls.length, 1);
+  assert.match(f.calls[0].url, /^https:\/\/qwenwork\.ai\/auth\/oauth\/token$/);
+  assert.equal(f.calls[0].options.body.get("client_id"), "render-client");
+  assert.equal(f.qw.dmEnabled(), true);
 });

@@ -38,7 +38,7 @@ function upsertConv(id, f = {}) {
 /* inbound customer message (webhook item + raw Outstand data) */
 function recordIn(item, d = {}) {
   const id = item.conversation_id;
-  if (!id || !item.text) return;
+  if (!id || !item.text) return false;
   upsertConv(id, {
     handle: d.senderUsername || d.senderHandle || d.sender_username || null,
     display_name: d.senderDisplayName || d.senderName || d.sender_display_name || null,
@@ -51,6 +51,7 @@ function recordIn(item, d = {}) {
     q.run(`UPDATE social_conversations SET unread=unread+1, last_message_at=?,
            needs_human=CASE WHEN bot_paused=1 THEN 1 ELSE needs_human END WHERE id=?`, iso(item.ts), id);
   }
+  return !!r.changes;
 }
 
 /* outbound reply — actor "ai" (responder) or "admin" (founder) */
@@ -130,6 +131,7 @@ async function syncFromOutstand() {
   return syncing;
 }
 function syncIfStale(maxAgeMs = 5 * 60000) {
+  if (require("./meta").direct()) return;
   const last = Date.parse(kvGet("inbox_last_sync") || 0);
   if (!last || Date.now() - last > maxAgeMs) syncFromOutstand().catch(() => {});
 }
@@ -169,6 +171,7 @@ async function bridgeTick() {
   finally { bridging = false; }
 }
 function startBridge() {
+  if (require("./meta").direct()) return;
   if (bridgeTimer) return;
   bridgeTimer = setInterval(() => bridgeTick().catch(() => {}), 2000);
   bridgeTimer.unref();
@@ -238,10 +241,37 @@ async function pollOutstand() {
   finally { polling = false; }
 }
 function startPoller() {
+  if (require("./meta").direct()) return;
   if (pollTimer) return;
   pollTimer = setInterval(() => pollOutstand().catch(() => {}), 45000);
   pollTimer.unref();
   pollOutstand().catch(() => {});
 }
 
-module.exports = { recordIn, recordOut, isPaused, flagHuman, setPaused, markRead, list, thread, summary, syncFromOutstand, syncIfStale, startBridge, bridgeTick, startPoller, pollOutstand };
+/* Retry a recent inbound Meta message if the AI or Send API failed after the
+   webhook was acknowledged. Only the latest message in each thread qualifies. */
+let metaRetryTimer = null;
+async function retryMeta() {
+  if (!require("./meta").direct() || !qw.dmEnabled()) return;
+  const started = kvGet("ig_meta_started_at");
+  if (!started) return;
+  const recent = q.all(`SELECT m.conversation_id, m.external_mid, m.text, m.created_at
+    FROM social_messages m
+    WHERE m.direction='in' AND m.created_at>=?
+      AND m.id=(SELECT MAX(x.id) FROM social_messages x WHERE x.conversation_id=m.conversation_id)
+    ORDER BY m.id DESC LIMIT 30`, started);
+  for (const m of recent) {
+    if (!/^\d+$/.test(m.conversation_id) || !m.external_mid || !m.text) continue;
+    const ts = Date.parse(m.created_at);
+    if (!Number.isFinite(ts) || Date.now() - ts > 24 * 3600000) continue;
+    await qw.onIncoming({ source: "meta", conversation_id: m.conversation_id,
+      sender_id: m.conversation_id, mid: m.external_mid, text: m.text, ts });
+  }
+}
+function startMetaRetry() {
+  if (!require("./meta").direct() || metaRetryTimer) return;
+  metaRetryTimer = setInterval(() => retryMeta().catch((e) => console.error("meta retry:", e.message)), 60000);
+  metaRetryTimer.unref();
+}
+
+module.exports = { recordIn, recordOut, isPaused, flagHuman, setPaused, markRead, list, thread, summary, syncFromOutstand, syncIfStale, startBridge, bridgeTick, startPoller, pollOutstand, startMetaRetry, retryMeta };
