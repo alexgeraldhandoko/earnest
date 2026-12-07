@@ -2,7 +2,7 @@ services:
   - type: web
     name: earnest
     runtime: node
-    plan: free
+    plan: 0.5c-512mb
     buildCommand: node --version
     startCommand: node scripts/render-boot.cjs && node --experimental-sqlite server/index.js
     envVars:
