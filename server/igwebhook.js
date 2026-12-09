@@ -75,17 +75,18 @@ function validSignature(raw, header) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function ingest(body) {
+function ingest(body, recordIn) {
   const added = [];
+  let queueChanged = false;
   for (const entry of body.entry || []) {
     for (const m of entry.messaging || []) {
       rawEvents.push({ at: new Date().toISOString(), event: m });
       if (rawEvents.length > RAW_CAP) rawEvents.shift();
       const msg = m.message;
       if (!msg || msg.is_echo || !msg.text || !msg.mid || !m.sender?.id) continue;   // skip our own sends / non-text
-      if (queue.some((q) => q.mid === msg.mid)) continue;
+      const queued = queue.find((q) => q.mid === msg.mid);
       const item = {
-        seq: ++seq,
+        seq: queued ? queued.seq : seq + 1,
         mid: msg.mid,
         sender_id: m.sender && m.sender.id,
         recipient_id: m.recipient && m.recipient.id,
@@ -94,13 +95,33 @@ function ingest(body) {
         text: String(msg.text).slice(0, 2000),
         ts: m.timestamp || Date.now(),
       };
-      queue.push(item);
-      added.push(item);
+      // Save before acknowledging delivery. A retry must reach the database
+      // even if the message was already put in the webhook queue.
+      const fresh = recordIn ? recordIn(item) : !queued;
+      if (!queued) {
+        seq = item.seq;
+        queue.push(item);
+        queueChanged = true;
+      }
+      if (fresh) added.push(item);
     }
   }
   if (queue.length > QUEUE_CAP) queue = queue.slice(queue.length - QUEUE_CAP);
-  if (added.length) saveQueue();
+  if (queueChanged) saveQueue();
   return added;
+}
+
+// Recover retained Meta deliveries after a restart, without sending replies.
+// Message IDs in the inbox database make repeated imports safe.
+function restoreMetaInbox() {
+  if (!require("./meta").direct()) return 0;
+  let restored = 0;
+  for (const item of queue) {
+    if (item.source !== "meta" && (item.source || !item.sender_id || !item.recipient_id)) continue;
+    if (!item.sender_id || !item.mid || !item.text) continue;
+    if (require("./inbox").recordIn({ ...item, source: "meta", conversation_id: String(item.sender_id) })) restored++;
+  }
+  return restored;
 }
 
 async function handle(req, res, url, raw) {
@@ -124,13 +145,18 @@ async function handle(req, res, url, raw) {
     }
     let body;
     try { body = JSON.parse(raw.toString("utf8")); } catch (_) { return json(res, 400, { error: "bad json" }); }
-    const added = ingest(body);
-    if (require("./meta").direct()) {
+    const direct = require("./meta").direct();
+    let added;
+    try {
+      added = ingest(body, direct ? item => require("./inbox").recordIn(item) : null);
+    } catch (e) {
+      console.error("meta inbox save:", e.message);
+      return json(res, 503, { error: "Inbox storage unavailable. Retry delivery." });
+    }
+    if (direct) {
       for (const item of added) {
-        try {
-          const fresh = require("./inbox").recordIn(item);
-          if (fresh) require("./qwenwork").onIncoming(item).catch(() => {});
-        } catch (e) { console.error("meta webhook ingest:", e.message); }
+        try { require("./qwenwork").onIncoming(item).catch(() => {}); }
+        catch (e) { console.error("meta responder:", e.message); }
       }
     }
     return json(res, 200, { received: added.length });
@@ -215,4 +241,4 @@ async function handleOutstand(req, res, url, raw) {
   return json(res, 200, { received: 1 });
 }
 
-module.exports = { handle, handleOutstand };
+module.exports = { handle, handleOutstand, restoreMetaInbox };

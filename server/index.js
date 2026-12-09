@@ -59,6 +59,10 @@ const recommend = require("./recommend");
   });
   require("./qwenwork").boot().catch((e) => console.error("qwenwork boot:", e.message));
   require("./meta").start();
+  try {
+    const restored = require("./igwebhook").restoreMetaInbox();
+    if (restored) console.log(`meta inbox: restored ${restored} retained messages`);
+  } catch (e) { console.error("meta inbox restore:", e.message); }
   require("./inbox").startBridge();
   require("./inbox").startPoller();
   require("./inbox").startMetaRetry();
